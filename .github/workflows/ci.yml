@@ -1,0 +1,20 @@
+name: Patch checks
+on: [push, pull_request, workflow_dispatch]
+permissions:
+  contents: read
+jobs:
+  round-trip:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - run: python3 scripts/lint_readme_polish.py --repo .
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          repository: MiaAI-Lab/m3code
+          ref: b04a1049af3a1d33ac37f7da6d01d90894575278
+          path: upstream
+          persist-credentials: false
+      - run: python3 scripts/test_patch.py upstream

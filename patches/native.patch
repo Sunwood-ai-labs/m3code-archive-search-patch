@@ -1,0 +1,377 @@
+diff --git a/apps/mobile/src/features/home/HomeScreen.tsx b/apps/mobile/src/features/home/HomeScreen.tsx
+index e5b23a2627d9c65542f62164e2677ee7f629ecf4..900f4425f810da5ce7f03805eb754a932cf07060 100644
+--- a/apps/mobile/src/features/home/HomeScreen.tsx
++++ b/apps/mobile/src/features/home/HomeScreen.tsx
+@@ -60,7 +60,7 @@ import {
+ } from "../../native/native-layout-metrics";
+ import { useWorkspaceListEmptyTopInset } from "../layout/workspace/workspace-list-insets";
+ import { useNativeWorkspaceColumnsSupported } from "../../native/NativeWorkspaceColumns";
+-import { useThreadSearch } from "../../state/queries";
++import { useNavigationThreadSearch } from "../threads/useNavigationThreadSearch";
+ import { requestThreadMessageJump } from "../threads/threadMessageJump";
+ import { useThreadListSearchMatches } from "../threads/useThreadListSearchMatches";
+ import { useThreadListV2 } from "../threads/useThreadListV2";
+@@ -349,14 +349,15 @@ export function HomeScreen(props: HomeScreenProps) {
+     pickableProjectGroups(projectScopes),
+     v2ProjectScopeKey,
+   );
+-  const threadSearch = useThreadSearch(
++  const threadSearch = useNavigationThreadSearch(
++    props.threads,
+     searchEnvironmentIds,
+     props.searchQuery,
+     v2ScopedProjectGroup === null
+       ? {}
+       : { projectIds: v2ScopedProjectGroup.projectRefs.map((ref) => ref.projectId) },
+   );
+-  const threadSearchMatchByKey = useThreadListSearchMatches(props.threads, threadSearch);
++  const threadSearchMatchByKey = useThreadListSearchMatches(threadSearch.threads, threadSearch);
+   const v2ProjectTitleByProjectKey = new Map(
+     projectScopes.flatMap((scope) =>
+       scope.projectRefs.map(
+@@ -420,6 +421,7 @@ export function HomeScreen(props: HomeScreenProps) {
+     olderSettledShelf,
+   } = useThreadListV2({
+     threads: props.threads,
++    searchThreads: threadSearch.threads,
+     pendingTasks: props.pendingTasks,
+     environmentId: props.selectedEnvironmentId,
+     projectRefs: v2ScopedProjectGroup === null ? null : v2ScopedProjectGroup.projectRefs,
+@@ -614,6 +616,7 @@ export function HomeScreen(props: HomeScreenProps) {
+   };
+ 
+   const hasAnyThreads =
++    hasSearchQuery ||
+     props.threads.some((thread) => thread.archivedAt === null) ||
+     props.pendingTasks.length > 0 ||
+     threadListV2Layout.settledCount > 0;
+diff --git a/apps/mobile/src/features/keyboard/CommandPalette.tsx b/apps/mobile/src/features/keyboard/CommandPalette.tsx
+index 4be1c5d9032e89887e7eb6ac72c16fe103b085cd..d874b9fdb3576402dce70678bc72ce8071da729a 100644
+--- a/apps/mobile/src/features/keyboard/CommandPalette.tsx
++++ b/apps/mobile/src/features/keyboard/CommandPalette.tsx
+@@ -52,7 +52,7 @@ import {
+   useThreadShell,
+   useVisibleThreadShells,
+ } from "../../state/entities";
+-import { useThreadSearch } from "../../state/queries";
++import { useNavigationThreadSearch } from "../threads/useNavigationThreadSearch";
+ import { requestThreadMessageJump } from "../threads/threadMessageJump";
+ import { useCanShareWithGuest } from "../threads/useCanShareWithGuest";
+ import { threadEnvironment } from "../../state/threads";
+@@ -106,7 +106,7 @@ const ACTION_ICONS: Record<string, AppSymbolName> = {
+ };
+ 
+ function itemIcon(item: CommandPaletteItem): AppSymbolName {
+-  if (item.kind === "thread") return "text.bubble";
++  if (item.kind === "thread") return item.archived ? "archivebox" : "text.bubble";
+   return ACTION_ICONS[item.key] ?? "ellipsis";
+ }
+ 
+@@ -161,6 +161,8 @@ function PaletteRow(props: {
+       <View className="flex-1">
+         <View className="flex-row items-baseline gap-2">
+           <Text numberOfLines={1} className={cn("shrink text-base", foregroundClassName)}>
++            {props.item.archived ? <T>Archived thread</T> : null}
++            {props.item.archived ? " · " : null}
+             {props.item.titleRanges?.length
+               ? splitSearchText(props.item.title, props.item.titleRanges).map((part) => (
+                   <Text
+@@ -233,7 +235,11 @@ export function CommandPalette(props: {
+   const selectDetail = useSelectWorkspaceDetail();
+   const runCommand = props.onCommand;
+   const projects = useProjects();
+-  const threads = useVisibleThreadShells();
++  const visibleThreads = useVisibleThreadShells();
++  const liveThreads = useMemo(
++    () => visibleThreads.filter((thread) => thread.archivedAt === null),
++    [visibleThreads],
++  );
+   const delegatedUnderParent = useDelegatedUnderParent();
+   const activeThreadRef = parseActiveThreadPath(props.pathname);
+   const activeThread = useThreadShell(activeThreadRef);
+@@ -270,11 +276,13 @@ export function CommandPalette(props: {
+           }),
+         )
+       : undefined;
+-  const search = useThreadSearch(
++  const search = useNavigationThreadSearch(
++    liveThreads,
+     searchEnvironmentIds,
+     query.startsWith(">") ? "" : query,
+     environmentLabels === undefined ? {} : { environmentLabels },
+   );
++  const { threads } = search;
+   const serverConfigs = useServerConfigs();
+   const startTriage = useStartTriage();
+   const newTaskFlow = useNewTaskFlow();
+@@ -453,7 +461,6 @@ export function CommandPalette(props: {
+     const threadItems: CommandPaletteItem[] = threads
+       .filter(
+         (thread) =>
+-          thread.archivedAt === null &&
+           !isShownUnderParent(
+             { environmentId: thread.environmentId, threadId: thread.id },
+             thread.lineage,
+@@ -468,6 +475,7 @@ export function CommandPalette(props: {
+           key: scopedThreadKey(thread.environmentId, thread.id),
+           kind: "thread",
+           title: thread.title || gt("Untitled thread"),
++          archived: thread.archivedAt !== null,
+           detail: [project?.title, environment].filter(Boolean).join(" · "),
+           searchTerms: [],
+           threadSearch: threadSearchSubject(
+diff --git a/apps/mobile/src/features/keyboard/commandPaletteItems.ts b/apps/mobile/src/features/keyboard/commandPaletteItems.ts
+index 4207a85b095ef8e467f9a7980177dacb43566e85..d5878460c6d314d2e9bddaf745ff61f14542ca46 100644
+--- a/apps/mobile/src/features/keyboard/commandPaletteItems.ts
++++ b/apps/mobile/src/features/keyboard/commandPaletteItems.ts
+@@ -21,6 +21,7 @@ export interface CommandPaletteItem {
+   readonly searchTerms: ReadonlyArray<string>;
+   /** Thread rows rank by match quality and use instead of by `searchTerms`. */
+   readonly threadSearch?: ThreadSearchSubject;
++  readonly archived?: boolean;
+   /** Listed last in its group, as the thread already open. */
+   readonly secondary?: boolean;
+   readonly run: () => void;
+diff --git a/apps/mobile/src/features/threads/ThreadNavigationSidebar.tsx b/apps/mobile/src/features/threads/ThreadNavigationSidebar.tsx
+index 3188c1e9ea7878d83564d84907378c2f2616657b..fd7a6059ad0ffff63d15965b9aa1afc55e2a0d52 100644
+--- a/apps/mobile/src/features/threads/ThreadNavigationSidebar.tsx
++++ b/apps/mobile/src/features/threads/ThreadNavigationSidebar.tsx
+@@ -27,7 +27,7 @@ import { Button } from "../../components/ui/Button";
+ import { scopedProjectKey, scopedThreadKey } from "../../lib/scopedEntities";
+ import { useProjects } from "../../state/entities";
+ import { steadyNavigationThreadShellsAtom } from "../../state/threads";
+-import { useThreadSearch } from "../../state/queries";
++import { useNavigationThreadSearch } from "./useNavigationThreadSearch";
+ import { useThreadListV2ShelfPreferences } from "./use-thread-list-v2-shelf-preferences";
+ import { useThreadListNow } from "./use-thread-list-now";
+ import { usePendingThreadOrder } from "../../state/thread-order";
+@@ -215,7 +215,8 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
+     [projectScopes],
+   );
+   const selectedProjectScope = resolveHomeProjectFilterScope(projectScopes, projects, options);
+-  const threadSearch = useThreadSearch(
++  const threadSearch = useNavigationThreadSearch(
++    launchingThreads,
+     searchEnvironmentIds,
+     props.searchQuery,
+     selectedProjectScope === null
+@@ -224,7 +225,7 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
+   );
+   // This map reaches LegendList's extraData, which re-renders every row whenever it changes
+   // identity; the hook keeps it stable.
+-  const threadSearchMatchByKey = useThreadListSearchMatches(threads, threadSearch);
++  const threadSearchMatchByKey = useThreadListSearchMatches(threadSearch.threads, threadSearch);
+   const selectedProjectKey = selectedProjectScope?.key ?? null;
+   const projectByKey = useMemo(() => {
+     const map = new Map<string, EnvironmentProject>();
+@@ -278,6 +279,7 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
+     olderSettledShelf,
+   } = useThreadListV2({
+     threads: launchingThreads,
++    searchThreads: threadSearch.threads,
+     pendingTasks,
+     environmentId: options.selectedEnvironmentId,
+     projectRefs: selectedProjectScope === null ? null : selectedProjectScope.projectRefs,
+diff --git a/apps/mobile/src/features/threads/thread-list-v2-items.tsx b/apps/mobile/src/features/threads/thread-list-v2-items.tsx
+index c6b0f0d5352116ac7afca636024e4808c656bc7f..8880f873b0f7027b6b2c6e9c12d742c3e49ea3b7 100644
+--- a/apps/mobile/src/features/threads/thread-list-v2-items.tsx
++++ b/apps/mobile/src/features/threads/thread-list-v2-items.tsx
+@@ -896,9 +896,11 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
+   const timeLabel = pendingSync ? gt("Waiting to sync") : props.timeLabel && m(props.timeLabel);
+   const snoozeWakeLabelText =
+     props.snoozeWakeLabelText === undefined ? undefined : m(props.snoozeWakeLabelText);
++  const rowTitle =
++    thread.archivedAt === null ? thread.title : `${m(msg("Archived thread"))} · ${thread.title}`;
+   const rowAccessibilityLabel = threadListV2RowAccessibilityLabel(
+     {
+-      title: thread.title,
++      title: rowTitle,
+       variant,
+       woke: showsWoke,
+       // Working and waiting rows show only an icon and a duration, so name them for speech.
+@@ -937,10 +939,13 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
+ 
+   const handleDelete = useCallback(() => onDeleteThread(thread), [onDeleteThread, thread]);
+   const handleRename = useCallback(() => onRenameThread(thread), [onRenameThread, thread]);
+-  const canOperateThread = useEnvironmentScope(thread.environmentId, AuthOrchestrationOperateScope);
++  const canOperateThread =
++    useEnvironmentScope(thread.environmentId, AuthOrchestrationOperateScope) &&
++    thread.archivedAt === null;
+   // Until the host answers, only settle, snooze and their undo are offered: they can queue.
+   const triageOnly =
+     !useEnvironmentScopeDenied(thread.environmentId, AuthOrchestrationOperateScope) &&
++    thread.archivedAt === null &&
+     !canOperateThread;
+   const canShareWithGuest = useCanShareWithGuest(thread.environmentId);
+   const navigation = useNavigation();
+@@ -1416,7 +1421,7 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
+               : undefined
+           }
+         >
+-          {thread.title}
++          {rowTitle}
+         </Text>
+         <View className="flex-row items-center gap-1.5" style={{ minHeight: titleLineHeight }}>
+           {props.hasQueuedMessages ? <QueuedMessageIcon selected={selected} /> : null}
+@@ -1726,7 +1731,7 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
+               )}
+               numberOfLines={1}
+             >
+-              {thread.title}
++              {rowTitle}
+             </Text>
+             {providerNameLabel ? (
+               <Text
+diff --git a/apps/mobile/src/features/threads/threadListV2.test.ts b/apps/mobile/src/features/threads/threadListV2.test.ts
+index 36f100579140163d441e9a6f5b4fe1bea97699c3..83c06f616716624b2c2ba43e2fe84ff4edaa8b22 100644
+--- a/apps/mobile/src/features/threads/threadListV2.test.ts
++++ b/apps/mobile/src/features/threads/threadListV2.test.ts
+@@ -313,6 +313,33 @@ describe("search lists ranked matches", () => {
+   const matchKey = (id: string) =>
+     threadSearchMatchKey({ environmentId, threadId: ThreadId.make(id) });
+ 
++  it("shows archived title and message hits only while searching within the selected project", () => {
++    const projectId = ProjectId.make("scope");
++    const threads = [
++      makeThread({ id: ThreadId.make("title"), title: "Deploy", archivedAt: NOW, projectId }),
++      makeThread({ id: ThreadId.make("body"), title: "Weekly", archivedAt: NOW, projectId }),
++      makeThread({
++        id: ThreadId.make("other"),
++        title: "Deploy",
++        archivedAt: NOW,
++        projectId: ProjectId.make("other"),
++      }),
++    ];
++    const list = (searchQuery: string) =>
++      buildThreadListV2Items({
++        threads,
++        environmentId,
++        projectRefs: [{ environmentId, projectId }],
++        searchQuery,
++        matchedThreadKeys: new Set([matchKey("body"), matchKey("title"), matchKey("other")]),
++        now: NOW,
++      });
++    expect(list("   ").items).toEqual([]);
++    const results = list("deploy");
++    expect(results.items.map(({ thread }) => thread.id)).toEqual(["title", "body"]);
++    expect([...results.contentOnlyThreadKeys]).toEqual([matchKey("body")]);
++  });
++
+   it("lists matches by rank across shelves, then threads listed for their messages", () => {
+     const layout = buildThreadListV2Items({
+       threads: [
+@@ -602,18 +629,26 @@ describe("buildThreadListV2Items", () => {
+     ]);
+   });
+ 
+-  it("forgives a typo even when a hidden thread matches the query exactly", () => {
+-    const { items } = buildThreadListV2Items({
+-      threads: [
+-        makeThread({ id: ThreadId.make("visible"), title: "Restore drag handles" }),
+-        makeThread({ id: ThreadId.make("archived"), title: "Drga notes", archivedAt: NOW }),
+-      ],
+-      environmentId: null,
+-      searchQuery: "drga",
+-      now: NOW,
+-    });
++  it("lets an archived exact match suppress typo fallback only in the searched environments", () => {
++    const threads = [
++      makeThread({ id: ThreadId.make("visible"), title: "Restore drag handles" }),
++      makeThread({
++        id: ThreadId.make("archived"),
++        environmentId: EnvironmentId.make("other"),
++        title: "Drga notes",
++        archivedAt: NOW,
++      }),
++    ];
++    const ids = (scope: EnvironmentId | null) =>
++      buildThreadListV2Items({
++        threads,
++        environmentId: scope,
++        searchQuery: "drga",
++        now: NOW,
++      }).items.map((item) => item.thread.id);
+ 
+-    expect(items.map((item) => item.thread.id)).toEqual(["visible"]);
++    expect(ids(environmentId)).toEqual(["visible"]);
++    expect(ids(null)).toEqual(["archived"]);
+   });
+ 
+   it("scopes the flat list to every environment member of a logical project", () => {
+diff --git a/apps/mobile/src/features/threads/threadListV2.ts b/apps/mobile/src/features/threads/threadListV2.ts
+index b8029d3b0b1896f24a0a545c9fcffbebb8c7df55..277b6cbcc7ca0f617cc19bf25828e43c17716096 100644
+--- a/apps/mobile/src/features/threads/threadListV2.ts
++++ b/apps/mobile/src/features/threads/threadListV2.ts
+@@ -766,7 +766,7 @@ export function buildThreadListV2Items(input: {
+   const queuedThreadKeys = input.queuedThreadKeys?.size ? input.queuedThreadKeys : undefined;
+   const listedThreads = input.threads.filter(
+     (thread) =>
+-      thread.archivedAt === null &&
++      (thread.archivedAt === null || query.length > 0) &&
+       isListedThreadLineage(thread.lineage) &&
+       (input.environmentId === null || thread.environmentId === input.environmentId) &&
+       (projectKeys === null || projectKeys.has(`${thread.environmentId}:${thread.projectId}`)),
+diff --git a/apps/mobile/src/features/threads/useNavigationThreadSearch.ts b/apps/mobile/src/features/threads/useNavigationThreadSearch.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..c1234cf75c9a5189993d70fab0513b17398d2b0e
+--- /dev/null
++++ b/apps/mobile/src/features/threads/useNavigationThreadSearch.ts
+@@ -0,0 +1,29 @@
++import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
++import type { ThreadSearchScope } from "@t3tools/client-runtime/state/thread-search";
++import type { EnvironmentId } from "@t3tools/contracts";
++import { foldSearchQuery } from "@t3tools/shared/paletteSearch";
++import { useMemo } from "react";
++
++import { useThreadSearch } from "../../state/queries";
++import { withArchivedSearchThreads } from "@t3tools/client-runtime/state/threads";
++import { useArchivedThreadSnapshots } from "../archive/useArchivedThreadSnapshots";
++
++export function useNavigationThreadSearch(
++  live: ReadonlyArray<EnvironmentThreadShell>,
++  environmentIds: ReadonlyArray<EnvironmentId>,
++  query: string,
++  scope: ThreadSearchScope,
++) {
++  const search = useThreadSearch(environmentIds, query, scope);
++  const archive = useArchivedThreadSnapshots(foldSearchQuery(query) ? environmentIds : []);
++  const threads = useMemo(
++    () => withArchivedSearchThreads(live, archive.snapshots),
++    [live, archive.snapshots],
++  );
++  return {
++    ...search,
++    threads,
++    isPending: search.isPending || archive.isLoading,
++    failed: search.failed || archive.error !== null,
++  };
++}
+diff --git a/apps/mobile/src/features/threads/useThreadListV2.ts b/apps/mobile/src/features/threads/useThreadListV2.ts
+index 3322dd3bd7ca3945146fe5ddec05b4a4dbefa084..a2cc66443143899dff4bb92c36f2a04570666588 100644
+--- a/apps/mobile/src/features/threads/useThreadListV2.ts
++++ b/apps/mobile/src/features/threads/useThreadListV2.ts
+@@ -46,6 +46,7 @@ function observeInbox(
+  */
+ export function useThreadListV2(input: {
+   readonly threads: LayoutInput["threads"];
++  readonly searchThreads?: LayoutInput["threads"];
+   readonly pendingTasks: ReadonlyArray<PendingNewTask>;
+   readonly environmentId: EnvironmentId | null;
+   readonly projectRefs: LayoutInput["projectRefs"];
+@@ -136,7 +137,7 @@ export function useThreadListV2(input: {
+     () =>
+       buildThreadListV2Items({
+         pendingOrder: input.pendingOrder,
+-        threads: threads.filter((thread) => thread.archivedAt === null),
++        threads: input.searchThreads ?? threads,
+         environmentId: input.environmentId,
+         projectRefs: input.projectRefs,
+         searchQuery: input.searchQuery,
+@@ -169,6 +170,7 @@ export function useThreadListV2(input: {
+     [
+       input.pendingOrder,
+       threads,
++      input.searchThreads,
+       input.environmentId,
+       input.projectRefs,
+       input.searchQuery,

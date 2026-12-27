@@ -1,0 +1,29 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1120 320" width="1120" height="320" role="img" aria-labelledby="title">
+  <title id="title">M3 Code · アーカイブ検索</title>
+  <defs>
+    <linearGradient id="ink" x2="1" y2=".5">
+      <stop stop-color="#141329"/><stop offset="1" stop-color="#30285c"/>
+    </linearGradient>
+    <pattern id="dots" patternUnits="userSpaceOnUse" width="24" height="24">
+      <circle cx="2" cy="2" r="1.4" fill="#aba1ff" opacity=".3"/>
+    </pattern>
+  </defs>
+  <rect width="1120" height="320" rx="26" fill="url(#ink)"/>
+  <path d="M690 0h404q26 0 26 26v268q0 26-26 26H690z" fill="url(#dots)"/>
+  <g font-family="Segoe UI, Hiragino Sans, Yu Gothic, sans-serif">
+    <text x="66" y="83" fill="#c2ffac" font-weight="700" font-size="24" letter-spacing="3">M3 CODE  /  PATCH</text>
+    <text x="61" y="184" fill="#fafaff" font-weight="700" font-size="76">アーカイブ検索</text>
+    <text x="66" y="248" fill="#cec9ed" font-size="29">過去の会話を、タイトルと本文から。</text>
+  </g>
+  <g stroke="#181633" stroke-width="6" stroke-linejoin="round">
+    <path fill="#8c79ea" d="M763 112h210v131H763z"/>
+    <rect x="747" y="82" width="242" height="49" rx="10" fill="#c6bbff"/>
+    <rect x="809" y="156" width="99" height="32" rx="6" fill="#ede8ff"/>
+    <path stroke-width="7" stroke-linecap="round" d="M833 172h49"/>
+    <path stroke-width="32" stroke-linecap="round" d="M995 217l46 46"/>
+    <path stroke-width="19" stroke="#bcff9b" stroke-linecap="round" d="M995 217l46 46"/>
+    <circle cx="957" cy="178" r="63" fill="#bcff9b"/>
+    <circle cx="957" cy="178" r="45" fill="#373063"/>
+    <path d="M931 180l17 16 32-36" stroke="#bcff9b" stroke-width="9" stroke-linecap="round" fill="none"/>
+  </g>
+</svg>

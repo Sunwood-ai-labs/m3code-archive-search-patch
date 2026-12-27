@@ -1,0 +1,534 @@
+diff --git a/apps/server/src/orchestration-v2/ThreadSearch.test.ts b/apps/server/src/orchestration-v2/ThreadSearch.test.ts
+index 7078f80c223014a11dc82b272d421a0b934ba8e9..babd8cdde0174489fce4dc64c5ca3dda2473595a 100644
+--- a/apps/server/src/orchestration-v2/ThreadSearch.test.ts
++++ b/apps/server/src/orchestration-v2/ThreadSearch.test.ts
+@@ -318,7 +318,7 @@ it.layer(layerTest)("ThreadSearch", (it) => {
+     }),
+   );
+ 
+-  it.effect("returns one finished user or assistant match per active thread", () =>
++  it.effect("returns one finished user or assistant match per active or archived thread", () =>
+     Effect.gen(function* () {
+       const projections = yield* ProjectionStore.ProjectionStoreV2;
+       const search = yield* ThreadSearch.ThreadSearch;
+@@ -370,6 +370,7 @@ it.layer(layerTest)("ThreadSearch", (it) => {
+           .map((match) => [match.threadId, match.source, match.snippet, match.messageId])
+           .toSorted(([left], [right]) => String(left).localeCompare(String(right))),
+         [
++          [ThreadId.make("thread:archived"), "user", "needle archived", "archived"],
+           [assistantOnly, "assistant", "needle in an answer", "assistant-only"],
+           [both, "user", "newer needle question", "both-user-new"],
+         ],
+@@ -1409,9 +1410,9 @@ it.layer(layerTest)("ThreadSearch.searchThreads", (it) => {
+       const elsewhere = ThreadId.make("thread:elsewhere");
+       yield* Effect.forEach(
+         [
+-          thread(midWord, project, { title: "Fix oauth redirect" }),
++          thread(midWord, project, { title: "Fix oauth redirect", archivedAt: at(5) }),
+           thread(wordStart, project, { title: "Clean up auth tokens" }),
+-          thread(messageOnly, project, { title: "Unrelated" }),
++          thread(messageOnly, project, { title: "Unrelated", archivedAt: at(5) }),
+           message(messageOnly, "message-only", "user", "the auth flow broke again"),
+           thread(elsewhere, otherProject, { title: "Auth everywhere" }),
+         ],
+diff --git a/apps/server/src/orchestration-v2/ThreadSearch.ts b/apps/server/src/orchestration-v2/ThreadSearch.ts
+index 067f6372fbc6a84e6668462bc9ae2b84535d0326..69966f189a6bf747578f0186e7d3f8ec1d5db208 100644
+--- a/apps/server/src/orchestration-v2/ThreadSearch.ts
++++ b/apps/server/src/orchestration-v2/ThreadSearch.ts
+@@ -229,7 +229,6 @@ export const messageHitsQuery = (
+       INNER JOIN projection_projects AS projects
+         ON projects.project_id = threads.project_id
+       WHERE threads.deleted_at IS NULL
+-        AND threads.archived_at IS NULL
+         AND projects.deleted_at IS NULL
+         AND (${projectId} IS NULL OR threads.project_id = ${projectId})
+         AND threads.thread_id NOT IN (SELECT value FROM json_each(${excludedThreadIds}))
+@@ -429,7 +428,6 @@ export const make = Effect.gen(function* () {
+       INNER JOIN projection_projects AS projects
+         ON projects.project_id = threads.project_id
+       WHERE threads.deleted_at IS NULL
+-        AND threads.archived_at IS NULL
+         AND projects.deleted_at IS NULL
+         AND json_extract(threads.payload_json, '$.lineage.relationshipToParent')
+           IS NOT 'subagent'
+@@ -621,7 +619,7 @@ export const make = Effect.gen(function* () {
+     const normalizedQuery = foldSearchQuery(input.query);
+     const now = DateTime.toEpochMillis(yield* DateTime.now);
+     // Agents call this rarely, and a project has hundreds of threads, not
+-    // millions, so ranking every active thread in memory stays cheap.
++    // millions, so ranking every searchable thread in memory stays cheap.
+     const candidates = yield* read(titleCandidates({ projectId: input.projectId ?? null }));
+     const subjectById = new Map(
+       candidates.map((row): [ThreadId, ThreadSearchSubject] => [
+diff --git a/apps/web/src/components/CommandPalette.composition.browser.test.tsx b/apps/web/src/components/CommandPalette.composition.browser.test.tsx
+index ad54ca29e96f925fb15ace041f4e6c1f4f1b19c5..35efe1c2fdf7d827c1d1fdf071d792aac6153c41 100644
+--- a/apps/web/src/components/CommandPalette.composition.browser.test.tsx
++++ b/apps/web/src/components/CommandPalette.composition.browser.test.tsx
+@@ -106,6 +106,9 @@ vi.mock("../state/entities", async (original) => ({
+   useServerConfigs: () => new Map(),
+   waitForProject: async () => undefined,
+ }));
++vi.mock("../lib/archivedThreadsState", () => ({
++  useArchivedSearchThreads: (threads: unknown[]) => ({ threads, isLoading: false, error: null }),
++}));
+ vi.mock("../state/queries", async (original) => ({
+   ...(await original<typeof import("../state/queries")>()),
+   useThreadSearch: (_environmentIds: unknown, query: string) => ({
+diff --git a/apps/web/src/components/CommandPalette.logic.test.ts b/apps/web/src/components/CommandPalette.logic.test.ts
+index cc758b5337884e7102e4c7895b974b72fde6dc74..6786f291cbeed07bd499985811f4b970dffc9fba 100644
+--- a/apps/web/src/components/CommandPalette.logic.test.ts
++++ b/apps/web/src/components/CommandPalette.logic.test.ts
+@@ -164,6 +164,17 @@ function makeThread(overrides: Partial<Thread> = {}): Thread {
+ }
+ 
+ describe("buildThreadActionItems", () => {
++  it("opens archived matches without listing them in recents", async () => {
++    const archived = makeThread({ archivedAt: "2026-03-02T00:00:00.000Z" });
++    const runThread = vi.fn(async () => {});
++    const input = { threads: [archived], projectByKey: new Map(), icon: null, runThread };
++    expect(buildThreadActionItems(input)).toEqual([]);
++    const items = buildThreadActionItems({ ...input, includeArchived: true });
++    expect(items).toHaveLength(1);
++    await items[0]?.run();
++    expect(runThread).toHaveBeenCalledWith(archived);
++  });
++
+   it("keeps threads apart when two environments share a thread ID", async () => {
+     const local = makeThread();
+     const remote = makeThread({ environmentId: EnvironmentId.make("remote-copy") });
+diff --git a/apps/web/src/components/CommandPalette.logic.ts b/apps/web/src/components/CommandPalette.logic.ts
+index 8fc6f18fa4bd28d2cffebe1b99811b1976623741..52c0767abf7adf0ff9a57491b008a354243a9d37 100644
+--- a/apps/web/src/components/CommandPalette.logic.ts
++++ b/apps/web/src/components/CommandPalette.logic.ts
+@@ -439,6 +439,7 @@ export type BuildThreadActionItemsThread = Pick<
+ export function buildThreadActionItems<TThread extends BuildThreadActionItemsThread>(
+   input: {
+     threads: ReadonlyArray<TThread>;
++    includeArchived?: boolean;
+     activeThread?: Pick<Thread, "environmentId" | "id">;
+     projectByKey: ReadonlyMap<string, Pick<Project, "title">>;
+     icon: ReactNode;
+@@ -457,7 +458,7 @@ export function buildThreadActionItems<TThread extends BuildThreadActionItemsThr
+   // Callers order these: recents by last use, search results by rank.
+   const visibleThreads = input.threads.filter(
+     (thread) =>
+-      thread.archivedAt === null &&
++      (thread.archivedAt === null || input.includeArchived === true) &&
+       !isShownUnderParent(
+         { environmentId: thread.environmentId, threadId: thread.id },
+         thread.lineage,
+diff --git a/apps/web/src/components/CommandPaletteThreadItems.tsx b/apps/web/src/components/CommandPaletteThreadItems.tsx
+index 48b9acfd2776c824b7c08c50ccb03b32e1401681..ed61fc0d8084b5669286c839a5054f5423a912e3 100644
+--- a/apps/web/src/components/CommandPaletteThreadItems.tsx
++++ b/apps/web/src/components/CommandPaletteThreadItems.tsx
+@@ -30,6 +30,7 @@ import {
+   useEnvironments,
+   usePrimaryEnvironmentId,
+ } from "../state/environments";
++import { useArchivedSearchThreads } from "../lib/archivedThreadsState";
+ import { useThreadSearch } from "../state/queries";
+ import { primaryServerProvidersAtom } from "../state/server";
+ import { threadEnvironment } from "../state/threads";
+@@ -67,7 +68,8 @@ function useProviderEntryByEnvironmentAndInstanceId() {
+   );
+ }
+ 
+-function useConnectedThreadSearch(query: string) {
++function useConnectedThreadSearch(query: string, delegatedUnderParent: ReadonlySet<string>) {
++  const visible = useVisibleThreadShells();
+   const { environments } = useEnvironments();
+   const { projectEnvironmentLocationById } = useEnvironmentLookups();
+   const environmentIds: ReadonlyArray<EnvironmentId> = environments
+@@ -83,11 +85,13 @@ function useConnectedThreadSearch(query: string) {
+           }),
+         )
+       : undefined;
+-  return useThreadSearch(
++  const archive = useArchivedSearchThreads(visible, environmentIds, query, delegatedUnderParent);
++  const search = useThreadSearch(
+     environmentIds,
+     query,
+     environmentLabels === undefined ? {} : { environmentLabels },
+   );
++  return { ...search, archive };
+ }
+ 
+ /**
+@@ -102,11 +106,11 @@ export function useCommandPaletteThreadItems(input: {
+   const messages = useMessages();
+   const gt = useGT();
+   const navigate = useNavigate();
+-  const threads = useVisibleThreadShells();
+   const delegatedUnderParent = useDelegatedUnderParent();
+   const { projectEnvironmentLocationById } = useEnvironmentLookups();
+   const providerEntryByEnvironmentAndInstanceId = useProviderEntryByEnvironmentAndInstanceId();
+-  const messageSearch = useConnectedThreadSearch(threadSearchQuery);
++  const messageSearch = useConnectedThreadSearch(threadSearchQuery, delegatedUnderParent);
++  const threads = messageSearch.archive.threads;
+   const { projectByKey } = useProjectLookups();
+   const visitThread = useAtomCommand(threadEnvironment.visit, { reportFailure: false });
+   // Ranking is relative to when the palette opened, so rows do not reorder as time passes.
+@@ -116,6 +120,7 @@ export function useCommandPaletteThreadItems(input: {
+   const threadItems = buildThreadActionItems(
+     {
+       threads,
++      includeArchived: threadSearchQuery.trim().length > 0,
+       delegatedUnderParent,
+       ...(environments.length > 1
+         ? {
+@@ -129,6 +134,9 @@ export function useCommandPaletteThreadItems(input: {
+       renderLeadingContent: (thread) => <ThreadRowLeadingStatus thread={thread} />,
+       renderTrailingContent: (thread) => (
+         <>
++          {thread.archivedAt !== null ? (
++            <span className="shrink-0 text-xs text-muted-foreground">{gt("Archived")}</span>
++          ) : null}
+           <ThreadSearchPullRequestNumber
+             thread={thread}
+             query={threadSearchQuery}
+@@ -256,7 +264,7 @@ export function useCommandPaletteThreadItems(input: {
+     threadItems,
+     threadMessageItems,
+     now,
+-    isSearchPending: messageSearch.isPending,
+-    isSearchFailed: messageSearch.failed,
++    isSearchPending: messageSearch.isPending || messageSearch.archive.isLoading,
++    isSearchFailed: messageSearch.failed || messageSearch.archive.error !== null,
+   };
+ }
+diff --git a/apps/web/src/components/Sidebar.drag.browser.test.tsx b/apps/web/src/components/Sidebar.drag.browser.test.tsx
+index 2a5acdd3b1b704f1d6082d7c3beb53c6dc2c3d11..1e090225105906f21386279a2f0433ce9050c4bf 100644
+--- a/apps/web/src/components/Sidebar.drag.browser.test.tsx
++++ b/apps/web/src/components/Sidebar.drag.browser.test.tsx
+@@ -12,6 +12,7 @@ import { getRouter } from "~/router";
+ import {
+   ENVIRONMENT_ID,
+   installFakeEnvironment,
++  dispatchedCommands,
+   threadWithHistory,
+   type FakeDriver,
+ } from "../../test/fakeEnvironment";
+@@ -107,6 +108,31 @@ it("shows the titled preview inside and outside search results from a collapsed
+   });
+ });
+ 
++it("opens an archived search result without restoring the thread", async () => {
++  await page.viewport(1400, 900);
++  const first = threadWithHistory("visible", 1);
++  const archived = { ...threadWithHistory("past-notes", 1), archived: true as const };
++  using _environment = installFakeEnvironment([first, archived], { acceptCommands: true });
++  __setClientSettingsForTests({
++    ...DEFAULT_CLIENT_SETTINGS,
++    onboardingCompletedAt: "2026-01-01T00:00:00.000Z",
++  });
++  const router = getRouter(
++    createMemoryHistory({ initialEntries: [`/${ENVIRONMENT_ID}/${first.id}`] }),
++  );
++  await router.load();
++  await using _app = await render(<AppRoot router={router} />, { router: false });
++  const search = page.getByRole("combobox", { name: "Search threads" });
++  await expect.element(search).toBeVisible();
++  await expect.element(page.getByText(archived.title)).not.toBeInTheDocument();
++  await userEvent.fill(search, "past-notes");
++  const row = page.getByRole("option", { name: /Thread past-notes/ });
++  await expect.element(row).toHaveTextContent("Archived");
++  await userEvent.click(row);
++  await expect.element(page.getByText("past-notes: question 0")).toBeVisible();
++  expect(dispatchedCommands().some((command) => command.type === "thread.unarchive")).toBe(false);
++});
++
+ it("keeps focus in the search box when a click picks a search result", async () => {
+   const onSelect = vi.fn();
+   await using screen = await render(
+diff --git a/apps/web/src/components/Sidebar.tsx b/apps/web/src/components/Sidebar.tsx
+index 418b4619ae192405a6c36dbaf5e6b4465f9e4d5a..8b2ddb7579e9c90d20bcac6e4a6000d9c939e557 100644
+--- a/apps/web/src/components/Sidebar.tsx
++++ b/apps/web/src/components/Sidebar.tsx
+@@ -162,6 +162,7 @@ import { primaryServerKeybindingsAtom } from "../state/server";
+ import { environmentProjects } from "../state/projects";
+ import { threadEnvironment } from "../state/threads";
+ import { useOlderSettledShelf, useOlderSettledShelfGrowth } from "../state/olderSettledShelf";
++import { useArchivedSearchThreads } from "../lib/archivedThreadsState";
+ import { useThreadSearch } from "../state/queries";
+ import { threadTriagePermitted, useOrchestrationCommand } from "../state/use-orchestration-command";
+ import { readEnvironmentScope, useEnvironmentScope } from "../state/session";
+@@ -1358,7 +1359,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
+     snoozedThreads,
+     settledThreads,
+     snoozeNow,
+-    searchableThreads,
++    searchableThreads: liveSearchThreads,
+     settledVisibleCount,
+     settledCount,
+     olderSettledShelf,
+@@ -1403,6 +1404,14 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
+     keepEmptyFolders: (group) =>
+       scopedProjectGroups.length > 0 || (group.pinned && !group.archived),
+   });
++  const archiveSearch = useArchivedSearchThreads(
++    liveSearchThreads,
++    connectedEnvironmentIds,
++    threadSearchQuery,
++    delegatedUnderParent,
++    scopedProjectKeys,
++  );
++  const searchableThreads = archiveSearch.threads;
+   // One agent behind every card says nothing per row; it shows once threads use different ones.
+   const cardProviderInstances = new Set(
+     [...pinnedKeys, ...activeKeys, ...visibleWorkingThreads.map(threadShellKey)].flatMap((key) => {
+@@ -3442,9 +3451,9 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
+                 role="status"
+                 className="px-2 py-6 text-center text-xs text-sidebar-muted-foreground"
+               >
+-                {threadSearch.isPending
++                {threadSearch.isPending || archiveSearch.isLoading
+                   ? gt("Searching thread messages…")
+-                  : threadSearch.failed
++                  : threadSearch.failed || archiveSearch.error !== null
+                     ? gt("Couldn't search thread messages")
+                     : gt("No threads found")}
+               </p>
+@@ -3791,7 +3800,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
+                                 count={settledCount}
+                                 description={
+                                   settledShelfExpanded && settledCount > 0
+-                                    ? "Settled by you or when idle."
++                                    ? gt("Settled by you or when idle.")
+                                     : undefined
+                                 }
+                                 dragging={from !== null}
+diff --git a/apps/web/src/components/sidebar/SidebarThreadRow.tsx b/apps/web/src/components/sidebar/SidebarThreadRow.tsx
+index 1ccdd40d8a500b1f11876b7eda38a298b27b8885..1000c0032dd660d4c576b54030ee61aa1335b241 100644
+--- a/apps/web/src/components/sidebar/SidebarThreadRow.tsx
++++ b/apps/web/src/components/sidebar/SidebarThreadRow.tsx
+@@ -1884,7 +1884,11 @@ export const SidebarSearchResultRow = memo(function SidebarSearchResultRow(props
+               tabIndex={-1}
+               aria-selected={props.isHighlighted}
+               aria-current={accessibility.current}
+-              aria-describedby={`${props.resultId}-pr`}
++              aria-describedby={
++                thread.archivedAt !== null
++                  ? `${props.resultId}-archive ${props.resultId}-pr`
++                  : `${props.resultId}-pr`
++              }
+               aria-label={accessibility.label}
+               {...dragListeners}
+               onMouseMove={props.onHighlight}
+@@ -1898,6 +1902,7 @@ export const SidebarSearchResultRow = memo(function SidebarSearchResultRow(props
+               onClick={props.onSelect}
+               onContextMenu={(event) => {
+                 event.preventDefault();
++                if (thread.archivedAt !== null) return;
+                 props.onContextMenu(
+                   threadRef,
+                   { x: event.clientX, y: event.clientY },
+@@ -1948,6 +1953,14 @@ export const SidebarSearchResultRow = memo(function SidebarSearchResultRow(props
+                   </ActivityShimmerOverlay>
+                 ) : null}
+               </span>
++              {thread.archivedAt !== null ? (
++                <span
++                  id={`${props.resultId}-archive`}
++                  className="shrink-0 text-xs text-muted-foreground"
++                >
++                  <T>Archived</T>
++                </span>
++              ) : null}
+               <span id={`${props.resultId}-pr`} className="contents">
+                 <ThreadSearchPullRequestNumber
+                   thread={thread}
+diff --git a/apps/web/src/lib/archivedThreadsState.ts b/apps/web/src/lib/archivedThreadsState.ts
+index fbd17226cefc8e87162eea62fcc7be265ed87deb..9477b8073a2f4743d0fde08e9dfe7e412eeda3f0 100644
+--- a/apps/web/src/lib/archivedThreadsState.ts
++++ b/apps/web/src/lib/archivedThreadsState.ts
+@@ -1,6 +1,9 @@
++import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
+ import { useAtomValue } from "@effect/atom-react";
+ import {
+   type ArchivedSnapshotEntry,
++  isShownUnderParent,
++  withArchivedSearchThreads,
+   createArchivedThreadSnapshotsAtomFamily,
+   makeArchivedThreadsEnvironmentKey,
+ } from "@t3tools/client-runtime/state/threads";
+@@ -11,6 +14,31 @@ import { serverEnvironment } from "../state/server";
+ import { environmentThreadShells } from "../state/threads";
+ import { appAtomRegistry } from "../rpc/atomRegistry";
+ 
++export function useArchivedSearchThreads(
++  live: ReadonlyArray<EnvironmentThreadShell>,
++  environmentIds: ReadonlyArray<EnvironmentId>,
++  query: string,
++  delegatedUnderParent: ReadonlySet<string>,
++  scopedProjectKeys: ReadonlySet<string> | null = null,
++) {
++  const enabled = query.trim().length > 0;
++  const { snapshots, isLoading, error } = useArchivedThreadSnapshots(enabled ? environmentIds : []);
++  const threads = !enabled
++    ? live
++    : withArchivedSearchThreads(live, snapshots).filter(
++        (thread) =>
++          thread.archivedAt === null ||
++          ((scopedProjectKeys === null ||
++            scopedProjectKeys.has(`${thread.environmentId}:${thread.projectId}`)) &&
++            !isShownUnderParent(
++              { environmentId: thread.environmentId, threadId: thread.id },
++              thread.lineage,
++              delegatedUnderParent,
++            )),
++      );
++  return { threads, isLoading, error };
++}
++
+ function archivedSnapshotAtom(environmentId: EnvironmentId) {
+   return orchestrationEnvironment.archivedShellSnapshot({
+     environmentId,
+diff --git a/apps/web/test/fakeEnvironment.ts b/apps/web/test/fakeEnvironment.ts
+index 724ce737d4c56679857466c1e849e4148c60c7a2..39bef1d4ea6714657898365051823be09477489c 100644
+--- a/apps/web/test/fakeEnvironment.ts
++++ b/apps/web/test/fakeEnvironment.ts
+@@ -230,6 +230,7 @@ export interface FakeThread {
+   readonly providerSubagentOf?: ThreadId;
+   /** Makes this an older settled thread the shell leaves out; only its family read returns it. */
+   readonly olderSettled?: true;
++  readonly archived?: true;
+   readonly id: ThreadId;
+   readonly title: string;
+   /** Defaults to GPT-5.4 on Codex. */
+@@ -350,7 +351,7 @@ function shellOf(thread: FakeThread): OrchestrationV2ThreadShell {
+     visibleItemCount: thread.items.length,
+     createdAt: AT,
+     updatedAt: AT,
+-    archivedAt: null,
++    archivedAt: thread.archived ? AT : null,
+     settledOverride: thread.olderSettled ? "settled" : null,
+     settledAt: thread.olderSettled ? AT : null,
+     lastVisitedAt: AT,
+@@ -387,7 +388,7 @@ function projectionOf(thread: FakeThread): OrchestrationV2ThreadProjection {
+       creationSource: shell.creationSource,
+       createdAt: AT,
+       updatedAt: AT,
+-      archivedAt: null,
++      archivedAt: shell.archivedAt,
+       settledOverride: shell.settledOverride,
+       settledAt: shell.settledAt,
+       lastVisitedAt: AT,
+@@ -489,6 +490,13 @@ const handlers: Record<string, (input: never) => unknown> = {
+         if (terminalMetadataSubscriber === queue) terminalMetadataSubscriber = null;
+       };
+     }),
++  [ORCHESTRATION_V2_WS_METHODS.getArchivedShellSnapshot]: () =>
++    Effect.succeed({
++      schemaVersion: 1,
++      snapshotSequence: sequence,
++      projects,
++      threads: threads.filter((thread) => thread.archived).map(shellOf),
++    }),
+   [ORCHESTRATION_V2_WS_METHODS.subscribeShell]: () =>
+     subscribe<OrchestrationV2ShellStreamItem>(
+       [
+@@ -498,7 +506,9 @@ const handlers: Record<string, (input: never) => unknown> = {
+             schemaVersion: 1,
+             snapshotSequence: sequence,
+             projects,
+-            threads: threads.filter((thread) => !thread.olderSettled).map(shellOf),
++            threads: threads
++              .filter((thread) => !thread.olderSettled && !thread.archived)
++              .map(shellOf),
+             archivedThreads: [],
+           },
+         },
+diff --git a/packages/client-runtime/src/state/archivedThreads.test.ts b/packages/client-runtime/src/state/archivedThreads.test.ts
+index acb7b8c5728e424383b406094af2ecd1bbce210c..8848eea3efaf041222a45b4b0fa775583c901d66 100644
+--- a/packages/client-runtime/src/state/archivedThreads.test.ts
++++ b/packages/client-runtime/src/state/archivedThreads.test.ts
+@@ -4,12 +4,15 @@ import {
+   type ScopedThreadRef,
+   ThreadId,
+ } from "@t3tools/contracts";
++import * as DateTime from "effect/DateTime";
++import { scopeThreadShell } from "./models.ts";
+ import * as Cause from "effect/Cause";
+ import { AsyncResult, Atom, AtomRegistry } from "effect/reactivity";
+ import { describe, expect, it } from "vite-plus/test";
+ 
+ import {
+   createArchivedThreadSnapshotsAtomFamily,
++  withArchivedSearchThreads,
+   makeArchivedThreadsEnvironmentKey,
+ } from "./archivedThreads.ts";
+ import { v2Project, v2ThreadShell } from "./orchestrationV2TestFixtures.ts";
+@@ -106,3 +109,36 @@ describe("archived delegated tasks follow their parent on another machine", () =
+     registry.dispose();
+   });
+ });
++
++it("keeps a restored thread over stale archive rows without hiding its namesake on another server", () => {
++  const live = scopeThreadShell(EnvironmentId.make("local"), v2ThreadShell);
++  const other = EnvironmentId.make("other");
++  const archivedAt = DateTime.makeUnsafe("2026-01-02T00:00:00.000Z");
++  const archived = { ...v2ThreadShell, archivedAt };
++  const snapshot = {
++    schemaVersion: 1,
++    snapshotSequence: 1,
++    projects: [],
++    threads: [
++      archived,
++      archived,
++      { ...v2ThreadShell, id: ThreadId.make("deleted"), archivedAt, deletedAt: archivedAt },
++      { ...v2ThreadShell, id: ThreadId.make("not-archived") },
++    ],
++  };
++  const rows = withArchivedSearchThreads(
++    [live],
++    [
++      { environmentId: live.environmentId, snapshot },
++      { environmentId: other, snapshot },
++    ],
++  );
++  expect(rows).toEqual([
++    live,
++    expect.objectContaining({
++      environmentId: other,
++      id: live.id,
++      archivedAt: "2026-01-02T00:00:00.000Z",
++    }),
++  ]);
++});
+diff --git a/packages/client-runtime/src/state/archivedThreads.ts b/packages/client-runtime/src/state/archivedThreads.ts
+index 067a913d018b487ad8d4db4147787f5d62b4419d..8191dd5c7bfc196561b0145f75e00d1ced93135b 100644
+--- a/packages/client-runtime/src/state/archivedThreads.ts
++++ b/packages/client-runtime/src/state/archivedThreads.ts
+@@ -8,6 +8,7 @@ import { pipe } from "effect/Function";
+ import * as Order from "effect/Order";
+ import { AsyncResult, Atom } from "effect/reactivity";
+ 
++import { scopeThreadShell, type EnvironmentThreadShell } from "./models.ts";
+ import { threadKey } from "./entities.ts";
+ import { hiddenThreadKeys, type TagFilteredEnvironment } from "./threadTagFilter.ts";
+ 
+@@ -111,3 +112,24 @@ export function createArchivedThreadSnapshotsAtomFamily<E>(options: {
+     }).pipe(Atom.withLabel(`${options.labelPrefix}:${environmentKey}`)),
+   );
+ }
++
++export function withArchivedSearchThreads(
++  live: ReadonlyArray<EnvironmentThreadShell>,
++  snapshots: ReadonlyArray<ArchivedSnapshotEntry>,
++): ReadonlyArray<EnvironmentThreadShell> {
++  if (snapshots.length === 0) return live;
++  const seen = new Set(
++    live.map((thread) => threadKey({ environmentId: thread.environmentId, threadId: thread.id })),
++  );
++  const threads = [...live];
++  for (const { environmentId, snapshot } of snapshots) {
++    for (const thread of snapshot.threads) {
++      if (thread.archivedAt === null || thread.deletedAt !== null) continue;
++      const key = threadKey({ environmentId, threadId: thread.id });
++      if (seen.has(key)) continue;
++      seen.add(key);
++      threads.push(scopeThreadShell(environmentId, thread));
++    }
++  }
++  return threads;
++}
