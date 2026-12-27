@@ -7,14 +7,13 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 8
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
       - run: python3 scripts/lint_readme_polish.py --repo .
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-        with:
-          repository: MiaAI-Lab/m3code
-          ref: b04a1049af3a1d33ac37f7da6d01d90894575278
-          path: upstream
-          persist-credentials: false
+      - name: Fetch the pinned tree without initializing unrelated submodules
+        run: |
+          git init -q upstream
+          git -C upstream -c fetch.recurseSubmodules=false fetch --depth=1 --no-tags https://github.com/MiaAI-Lab/m3code.git b04a1049af3a1d33ac37f7da6d01d90894575278
+          git -C upstream update-ref HEAD FETCH_HEAD
       - run: python3 scripts/test_patch.py upstream

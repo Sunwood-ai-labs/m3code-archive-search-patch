@@ -36,7 +36,8 @@ This unofficial source patch targets [one revision of MiaAI-Lab/m3code](https://
 
 ```sh
 git clone https://github.com/Sunwood-ai-labs/m3code-archive-search-patch.git
-git clone https://github.com/MiaAI-Lab/m3code.git m3code
+git -c core.longpaths=true clone --no-checkout https://github.com/MiaAI-Lab/m3code.git m3code
+git -C m3code config core.longpaths true
 git -C m3code switch --detach b04a1049af3a1d33ac37f7da6d01d90894575278
 cd m3code-archive-search-patch
 python patch.py check ../m3code
