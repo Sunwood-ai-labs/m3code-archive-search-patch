@@ -10,6 +10,16 @@ PATCHES = Path(__file__).resolve().parent / "patches"
 ABSENT = "0" * 40
 
 
+DIVISIONS = {
+    'apps/web/src/components/sidebar/SidebarThreadRow.tsx': ('76d666e65ac4e7fa44ec0d7fd4b7cc0069ba4d32', '9e722f1583a58b741dfcf9da2c911686ec51800f'),
+    'apps/web/src/components/Sidebar.tsx': ('2105ee2de2648b44b8c532be03b279b64445b163', 'b7b7b3ac60c2b9c5511abd7a57c95a3691ec9183'),
+}
+DIVISIONS_SUPPORT = {
+    'apps/web/src/components/ProjectFavicon.tsx': '630174658089ac9886f9fffcdafaf9db85038aa2',
+    'apps/web/src/components/sidebar/SidebarProjectFolderHeader.tsx': 'fc66cb0494563331a8ece0699156bd776a9b4bd3',
+}
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("action", choices=["check", "apply", "revert"])
@@ -46,18 +56,33 @@ def main():
                 sys.exit(f"Invalid target: {path}")
             expected[path] = (old, new)
 
-    def verify(side):
-        present = [path for path in expected if (root / path).is_file()]
+    def hashes_for(paths):
+        present = [path for path in paths if (root / path).is_file()]
         hashes = git("hash-object", "--stdin-paths", data="".join(p + "\n" for p in present))
-        actual = dict(zip(present, hashes.splitlines(), strict=True))
+        return dict(zip(present, hashes.splitlines(), strict=True))
+
+    def verify(side):
+        actual = hashes_for(expected)
+        if divisions and hashes_for(DIVISIONS_SUPPORT) != DIVISIONS_SUPPORT:
+            sys.exit("Unexpected Divisions support files.")
         for path, pair in expected.items():
             if actual.get(path, ABSENT) != pair[side] or (root / path).is_symlink():
                 sys.exit(f"Unexpected contents: {path}. Check local edits and patch state.")
 
-    if len(expected) != (22 if args.mobile else 13):
+    if len(expected) != (25 if args.mobile else 16):
         sys.exit("Incomplete patch bundle.")
     reverse = args.action == "revert"
     git("diff", "--cached", "--quiet", "HEAD", "--", *expected)
+    if not DIVISIONS.keys() <= expected.keys():
+        sys.exit("Incomplete sidebar patch.")
+    current = hashes_for(DIVISIONS)
+    divisions = all(current.get(path) == pair[int(reverse)] for path, pair in DIVISIONS.items())
+    if divisions:
+        for path in DIVISIONS_SUPPORT:
+            if (root / path).is_symlink() or not (root / path).resolve().is_relative_to(root):
+                sys.exit("Invalid Divisions support path.")
+        git("diff", "--cached", "--quiet", "HEAD", "--", *DIVISIONS_SUPPORT)
+        expected.update(DIVISIONS)
     verify(int(reverse))
     options = ["--reverse"] if reverse else []
     git("apply", "--check", *options, *patches)

@@ -19,9 +19,19 @@
 
 </div>
 
-## 🔎 What changes?
+## 🔎 Find the CI setting you used last time
 
-Forgot the title of the thread where you chose a setting? Search for a term such as `cache_dir` from the conversation. The sidebar and command palette label archived results. Clearing the query brings back the regular list.
+**1. Search for `cache_dir` in the command palette.** Both conversations mention it. Choose **CI setup**, marked **Archived**, to find the decision behind the setting.
+
+<p align="center"><img src="assets/readme/search-en.png" width="585" alt="The cache_dir search shows Build timings and the archived CI setup conversation, with matching message excerpts." /></p>
+
+**2. Read the highlighted answer.** The team chose `.cache/atlas`. Opening the match leaves the conversation archived. Clear the search to return to the regular list.
+
+<p align="center"><img src="assets/readme/answer-en.png" width="585" alt="The mobile browser shows the CI cache question and the highlighted answer Set cache_dir to .cache/atlas in CI." /></p>
+
+These are real views of the patched M3 Code web app at 390 CSS pixels, captured directly from the search and conversation regions. The isolated app used fictional conversations and a simulated server connection. The screenshots show the built-in Iris dark theme, all projects and environments, project grouping on and two-line folder rows off.
+
+When an archived hit is still syncing, the web app waits up to 15 seconds for that search navigation. If synchronization times out, return to the list and search again. The app keeps the conversation archived.
 
 **Consider who can search.** Agents with thread search access can also receive archived titles and message excerpts. Deleted threads and deleted projects stay excluded. Existing search token and result limits still apply.
 
@@ -43,7 +53,21 @@ cd m3code-archive-search-patch
 python patch.py check ../m3code
 ```
 
-Expect `check OK (13 files, b04a1049)`. For the native app as well, append `--mobile` to **each** check, apply and revert command. That variant covers 22 files.
+Expect `check OK (16 files, b04a1049)`. For the native app as well, append `--mobile` to **each** check, apply and revert command. That variant covers 25 files.
+
+### Optional Divisions setup
+
+The screenshots show Archive Search alone. We tested applying and reverting both patches together on `b04a1049` with the default [Divisions revision](https://github.com/Sunwood-ai-labs/m3code-divisions/tree/979b8419f23b064e05a8fc937919efeec883c050). Both patches change `Sidebar.tsx` and `SidebarThreadRow.tsx`. The CLI checks the exact file contents before and after each change. A successful `git apply` alone does not verify that combination.
+
+After the compatibility check above, use these commands **instead of** the first apply command below. Then continue with the build. For native mobile, add `--mobile` to each Archive Search command only.
+
+```sh
+git clone https://github.com/Sunwood-ai-labs/m3code-divisions.git ../m3code-divisions
+git -C ../m3code-divisions switch --detach 979b8419f23b064e05a8fc937919efeec883c050
+python ../m3code-divisions/patch.py apply "$(git -C ../m3code rev-parse --show-toplevel)"
+python patch.py check ../m3code
+python patch.py apply ../m3code
+```
 
 ## 🛠️ Apply and build
 
@@ -76,6 +100,8 @@ Run from the patch directory, then rebuild and restart as above.
 ```sh
 python patch.py revert ../m3code
 ```
+
+After running the revert command above, run `python ../m3code-divisions/patch.py restore "$(git -C ../m3code rev-parse --show-toplevel)"` if you also installed Divisions. Both the 16-file and 25-file variants restored the original sources and left the Git index unchanged in an isolated checkout. We have not tested the combined UI.
 
 The tool checks file contents and staged changes. On a mismatch, save your edits separately and use a clean copy. The tool leaves the conversation database and Git index untouched.
 

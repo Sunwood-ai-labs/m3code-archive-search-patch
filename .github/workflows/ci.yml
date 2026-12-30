@@ -17,3 +17,14 @@ jobs:
           git -C upstream -c fetch.recurseSubmodules=false fetch --depth=1 --no-tags https://github.com/MiaAI-Lab/m3code.git b04a1049af3a1d33ac37f7da6d01d90894575278
           git -C upstream update-ref HEAD FETCH_HEAD
       - run: python3 scripts/test_patch.py upstream
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          repository: Sunwood-ai-labs/m3code-divisions
+          ref: 979b8419f23b064e05a8fc937919efeec883c050
+          path: divisions
+          persist-credentials: false
+      - name: Verify Divisions compatibility and exact restore
+        run: |
+          git -C upstream read-tree HEAD
+          git -C upstream checkout-index -a
+          python3 scripts/test_divisions.py upstream divisions/patch.py

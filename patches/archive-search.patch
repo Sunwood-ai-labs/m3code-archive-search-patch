@@ -118,7 +118,7 @@ index 8fc6f18fa4bd28d2cffebe1b99811b1976623741..52c0767abf7adf0ff9a57491b008a354
          { environmentId: thread.environmentId, threadId: thread.id },
          thread.lineage,
 diff --git a/apps/web/src/components/CommandPaletteThreadItems.tsx b/apps/web/src/components/CommandPaletteThreadItems.tsx
-index 48b9acfd2776c824b7c08c50ccb03b32e1401681..ed61fc0d8084b5669286c839a5054f5423a912e3 100644
+index 48b9acfd2776c824b7c08c50ccb03b32e1401681..867e8a9a230c2fd5f4f58066020f76a7eef08bbc 100644
 --- a/apps/web/src/components/CommandPaletteThreadItems.tsx
 +++ b/apps/web/src/components/CommandPaletteThreadItems.tsx
 @@ -30,6 +30,7 @@ import {
@@ -186,7 +186,17 @@ index 48b9acfd2776c824b7c08c50ccb03b32e1401681..ed61fc0d8084b5669286c839a5054f54
            <ThreadSearchPullRequestNumber
              thread={thread}
              query={threadSearchQuery}
-@@ -256,7 +264,7 @@ export function useCommandPaletteThreadItems(input: {
+@@ -194,6 +202,9 @@ export function useCommandPaletteThreadItems(input: {
+         await navigate({
+           to: "/$environmentId/$threadId",
+           params: buildThreadRouteParams(scopeThreadRef(thread.environmentId, thread.id)),
++          ...(thread.archivedAt !== null && threadSearchQuery.trim()
++            ? { state: { archivedSearchKey: scopedThreadKey(scopeThreadRef(thread.environmentId, thread.id)) } }
++            : {}),
+         });
+       },
+     },
+@@ -256,7 +267,7 @@ export function useCommandPaletteThreadItems(input: {
      threadItems,
      threadMessageItems,
      now,
@@ -197,25 +207,45 @@ index 48b9acfd2776c824b7c08c50ccb03b32e1401681..ed61fc0d8084b5669286c839a5054f54
    };
  }
 diff --git a/apps/web/src/components/Sidebar.drag.browser.test.tsx b/apps/web/src/components/Sidebar.drag.browser.test.tsx
-index 2a5acdd3b1b704f1d6082d7c3beb53c6dc2c3d11..1e090225105906f21386279a2f0433ce9050c4bf 100644
+index 2a5acdd3b1b704f1d6082d7c3beb53c6dc2c3d11..732343ab663155238230a39c8cc5d640b7794245 100644
 --- a/apps/web/src/components/Sidebar.drag.browser.test.tsx
 +++ b/apps/web/src/components/Sidebar.drag.browser.test.tsx
-@@ -12,6 +12,7 @@ import { getRouter } from "~/router";
+@@ -1,5 +1,8 @@
+ import { createMemoryHistory } from "@tanstack/react-router";
+ import { DEFAULT_CLIENT_SETTINGS } from "@t3tools/contracts/settings";
++import { ORCHESTRATION_V2_WS_METHODS } from "@t3tools/contracts";
++import { messageMatcher } from "@t3tools/shared/paletteSearch";
++import * as Effect from "effect/Effect";
+ import type * as Context from "effect/Context";
+ import { expect, it, vi } from "vite-plus/test";
+ import { page, userEvent } from "vite-plus/test/browser";
+@@ -11,7 +14,10 @@ import { __setClientSettingsForTests } from "~/hooks/useSettings";
+ import { getRouter } from "~/router";
  import {
    ENVIRONMENT_ID,
++  PROJECT_ID,
++  answerRpc,
    installFakeEnvironment,
 +  dispatchedCommands,
    threadWithHistory,
    type FakeDriver,
  } from "../../test/fakeEnvironment";
-@@ -107,6 +108,31 @@ it("shows the titled preview inside and outside search results from a collapsed
+@@ -107,6 +113,63 @@ it("shows the titled preview inside and outside search results from a collapsed
    });
  });
  
 +it("opens an archived search result without restoring the thread", async () => {
 +  await page.viewport(1400, 900);
 +  const first = threadWithHistory("visible", 1);
-+  const archived = { ...threadWithHistory("past-notes", 1), archived: true as const };
++  const past = threadWithHistory("past-notes", 1);
++  const text = "Set cache_dir to .cache/atlas in CI.";
++  const archived = {
++    ...past,
++    archived: true as const,
++    items: past.items.map((item) => item.type === "user_message" ? { ...item, text } : item),
++  };
++  const message = archived.items.find((item) => item.type === "user_message");
++  if (!message) throw new Error("Missing user message");
 +  using _environment = installFakeEnvironment([first, archived], { acceptCommands: true });
 +  __setClientSettingsForTests({
 +    ...DEFAULT_CLIENT_SETTINGS,
@@ -229,11 +259,35 @@ index 2a5acdd3b1b704f1d6082d7c3beb53c6dc2c3d11..1e090225105906f21386279a2f0433ce
 +  const search = page.getByRole("combobox", { name: "Search threads" });
 +  await expect.element(search).toBeVisible();
 +  await expect.element(page.getByText(archived.title)).not.toBeInTheDocument();
-+  await userEvent.fill(search, "past-notes");
++  using _search = answerRpc(
++    ORCHESTRATION_V2_WS_METHODS.searchThreads,
++    ({ query }: { query: string }) => Effect.succeed({
++      matches: messageMatcher(query)(text) ? [{
++        threadId: archived.id,
++        projectId: PROJECT_ID,
++        source: "user",
++        snippet: text,
++        messageId: message.messageId,
++        messageCreatedAt: null,
++      }] : [],
++    }),
++  );
++  using _find = answerRpc(ORCHESTRATION_V2_WS_METHODS.searchThread, () =>
++    Effect.succeed({
++      snapshotSequence: 1,
++      totalMatches: 1,
++      activeIndex: 0,
++      match: { entryId: message.id, occurrence: 0, runId: message.runId },
++    }),
++  );
++  await userEvent.fill(search, "cache_dir");
 +  const row = page.getByRole("option", { name: /Thread past-notes/ });
 +  await expect.element(row).toHaveTextContent("Archived");
 +  await userEvent.click(row);
-+  await expect.element(page.getByText("past-notes: question 0")).toBeVisible();
++  await expect.element(page.getByText(text)).toBeVisible();
++  await expect.element(page.getByRole("searchbox", { name: "Find in thread" })).toHaveValue("cache_dir");
++  expect(router.state.location.pathname).toBe(`/${ENVIRONMENT_ID}/${archived.id}`);
++  await expect.element(search).toHaveValue("");
 +  expect(dispatchedCommands().some((command) => command.type === "thread.unarchive")).toBe(false);
 +});
 +
@@ -241,7 +295,7 @@ index 2a5acdd3b1b704f1d6082d7c3beb53c6dc2c3d11..1e090225105906f21386279a2f0433ce
    const onSelect = vi.fn();
    await using screen = await render(
 diff --git a/apps/web/src/components/Sidebar.tsx b/apps/web/src/components/Sidebar.tsx
-index 418b4619ae192405a6c36dbaf5e6b4465f9e4d5a..8b2ddb7579e9c90d20bcac6e4a6000d9c939e557 100644
+index 418b4619ae192405a6c36dbaf5e6b4465f9e4d5a..bd0ad93399db18cd0582e63ca938e61758c5bbfb 100644
 --- a/apps/web/src/components/Sidebar.tsx
 +++ b/apps/web/src/components/Sidebar.tsx
 @@ -162,6 +162,7 @@ import { primaryServerKeybindingsAtom } from "../state/server";
@@ -276,7 +330,33 @@ index 418b4619ae192405a6c36dbaf5e6b4465f9e4d5a..8b2ddb7579e9c90d20bcac6e4a6000d9
    // One agent behind every card says nothing per row; it shows once threads use different ones.
    const cardProviderInstances = new Set(
      [...pinnedKeys, ...activeKeys, ...visibleWorkingThreads.map(threadShellKey)].flatMap((key) => {
-@@ -3442,9 +3451,9 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
+@@ -1517,7 +1526,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
+     return mapping;
+   })();
+ 
+-  const navigateToThread = (threadRef: ScopedThreadRef) => {
++  const navigateToThread = (threadRef: ScopedThreadRef, archivedSearch = false) => {
+     if (useThreadSelectionStore.getState().selectedThreadKeys.size > 0) {
+       clearSelection();
+     }
+@@ -1528,6 +1537,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
+     return router.navigate({
+       to: "/$environmentId/$threadId",
+       params: buildThreadRouteParams(threadRef),
++      ...(archivedSearch ? { state: { archivedSearchKey: scopedThreadKey(threadRef) } } : {}),
+     });
+   };
+ 
+@@ -1573,7 +1583,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
+     );
+     const query = threadSearch.query;
+     clearThreadSearch();
+-    navigateToThread(ref);
++    navigateToThread(ref, thread.archivedAt !== null);
+     if (match) openThreadFindOnQuery(scopedThreadKey(ref), findForMessageMatch(match, query));
+   };
+   const handleThreadSearchKeyDown = (event: ReactKeyboardEvent<HTMLInputElement>) => {
+@@ -3442,9 +3452,9 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                  role="status"
                  className="px-2 py-6 text-center text-xs text-sidebar-muted-foreground"
                >
@@ -288,7 +368,7 @@ index 418b4619ae192405a6c36dbaf5e6b4465f9e4d5a..8b2ddb7579e9c90d20bcac6e4a6000d9
                      ? gt("Couldn't search thread messages")
                      : gt("No threads found")}
                </p>
-@@ -3791,7 +3800,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
+@@ -3791,7 +3801,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                                  count={settledCount}
                                  description={
                                    settledShelfExpanded && settledCount > 0
@@ -297,6 +377,118 @@ index 418b4619ae192405a6c36dbaf5e6b4465f9e4d5a..8b2ddb7579e9c90d20bcac6e4a6000d9
                                      : undefined
                                  }
                                  dragging={from !== null}
+diff --git a/apps/web/src/components/ThreadRouteView.tsx b/apps/web/src/components/ThreadRouteView.tsx
+index f9a1aca77daa64f833182dfa48fd9697d7daf1d9..ba0057b9aedb2960f759c5136ef341043c74f4ae 100644
+--- a/apps/web/src/components/ThreadRouteView.tsx
++++ b/apps/web/src/components/ThreadRouteView.tsx
+@@ -4,9 +4,9 @@
+ import { visibilityParentKey } from "@t3tools/client-runtime/state/threads";
+ import type { ScopedThreadRef } from "@t3tools/contracts";
+ import * as Option from "effect/Option";
+-import { Link, Navigate, useNavigate } from "@tanstack/react-router";
++import { Link, Navigate, useLocation, useNavigate } from "@tanstack/react-router";
+ import { T } from "gt-react";
+-import { useEffect, useState } from "react";
++import { useEffect, useState, useLayoutEffect } from "react";
+ 
+ import ChatView from "./ChatView";
+ import { BackgroundThreadContext, HiddenThreadContext } from "./chat/backgroundThread";
+@@ -17,9 +17,12 @@
+ import { useSidebarPendingFileDropStore } from "../sidebarPendingFileDropStore";
+ import {
+   useEnvironmentThreadRefs,
++  useDelegatedUnderParent,
+   useAnyEnvironmentHiding,
+   useQuietThreadShell,
+ } from "../state/entities";
++import { useArchivedSearchThreads } from "../lib/archivedThreadsState";
++import { useEnvironments } from "../state/environments";
+ import { environmentUnreachableAtom } from "../state/presentation";
+ import { appAtomRegistry } from "../rpc/atomRegistry";
+ import { useEnvironmentShellStatus } from "../state/shell";
+@@ -138,7 +141,31 @@
+       unlistedParentShell !== null &&
+       !hiddenKeys.has(unlistedParentKey)
+     );
+-  const renderState = resolveThreadRouteRenderState({
++  const searchKey = useLocation({ select: (location) => location.state.archivedSearchKey });
++  const { environments } = useEnvironments();
++  const searchRef =
++    unlistedThreadRef !== null &&
++    searchKey === scopedThreadKey(unlistedThreadRef) &&
++    environments.some(
++      (env) => env.environmentId === unlistedThreadRef.environmentId && env.connection.phase === "connected",
++    )
++      ? unlistedThreadRef
++      : null;
++  const archive = useArchivedSearchThreads(
++    [],
++    searchRef ? [searchRef.environmentId] : [],
++    searchRef ? scopedThreadKey(searchRef) : "",
++    useDelegatedUnderParent(),
++  );
++  const visibleArchive =
++    searchRef !== null &&
++    unlistedThread?.id === searchRef.threadId &&
++    archive.error === null &&
++    archive.threads.some(
++      (row) => row.environmentId === searchRef.environmentId && row.id === searchRef.threadId,
++    );
++  const decision = resolveThreadRouteRenderState({
++    archiveSearch: archive.isLoading ? "pending" : visibleArchive ? "visible" : "absent",
+     bootstrapComplete,
+     serverThreadExists: serverThreadShell !== null,
+     serverThreadDeleted: serverThreadShell?.deletedAt != null,
+@@ -146,6 +173,35 @@
+     draftThreadExists: draftThread !== null,
+     environmentUnreachable,
+   });
++  const entry = useLocation({ select: (location) => location.state.__TSR_key });
++  const attempt = !background && unlistedThreadRef && searchKey === scopedThreadKey(unlistedThreadRef)
++    ? JSON.stringify([entry, searchKey])
++    : null;
++  const [clock, setClock] = useState(() => ({
++    attempt, end: performance.now() + 15_000, showing: false, expired: false,
++  }));
++  if (attempt && clock.attempt !== attempt) {
++    setClock({ attempt, end: performance.now() + 15_000, showing: false, expired: false });
++  }
++  const eligible = attempt !== null && clock.attempt === attempt &&
++    (decision === "loading" || decision === "ready");
++  const continuous = eligible && clock.showing && decision === "ready";
++  const timedOut = eligible && !continuous && (clock.expired || performance.now() >= clock.end);
++  useLayoutEffect(() => {
++    if (attempt && clock.attempt !== attempt) return;
++    const showing = eligible && !timedOut && decision === "ready";
++    const expired = clock.expired || timedOut;
++    if (clock.showing !== showing || clock.expired !== expired) {
++      setClock({ ...clock, showing, expired });
++      return;
++    }
++    if (!eligible || showing || expired) return;
++    const timer = window.setTimeout(() => {
++      setClock((previous) => previous === clock ? { ...previous, expired: true } : previous);
++    }, Math.max(0, Math.ceil(clock.end - performance.now())));
++    return () => window.clearTimeout(timer);
++  }, [attempt, clock, decision, eligible, timedOut]);
++  const renderState = timedOut ? "syncFailed" : decision;
+   const environmentHasAnyThreads = environmentThreadRefs.length > 0 || environmentHasDraftThreads;
+ 
+   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- clears pending file drops and navigates the router home once a server thread is confirmed missing
+@@ -223,6 +279,13 @@
+   } else if (offShellBlocked) {
+     // Before the shell bootstraps, a listed visible thread can still look off-shell.
+     if (bootstrapComplete && unlistedThread !== null) redirect = <Navigate to="/" replace />;
++  } else if (renderState === "syncFailed") {
++    view = (
++      <Empty className="flex-1">
++        <EmptyHeader><EmptyTitle><T>Thread synchronization failed</T></EmptyTitle></EmptyHeader>
++        <EmptyContent><Button render={<Link to="/" />}><T>Back to threads</T></Button></EmptyContent>
++      </Empty>
++    );
+   } else if (renderState === "ready" || (renderState === "loading" && serverThreadShell !== null)) {
+     view = (
+       <ChatView
 diff --git a/apps/web/src/components/sidebar/SidebarThreadRow.tsx b/apps/web/src/components/sidebar/SidebarThreadRow.tsx
 index 1ccdd40d8a500b1f11876b7eda38a298b27b8885..1000c0032dd660d4c576b54030ee61aa1335b241 100644
 --- a/apps/web/src/components/sidebar/SidebarThreadRow.tsx
@@ -383,11 +575,135 @@ index fbd17226cefc8e87162eea62fcc7be265ed87deb..9477b8073a2f4743d0fde08e9dfe7e41
  function archivedSnapshotAtom(environmentId: EnvironmentId) {
    return orchestrationEnvironment.archivedShellSnapshot({
      environmentId,
+diff --git a/apps/web/src/threadRoutes.test.ts b/apps/web/src/threadRoutes.test.ts
+index fd8e7c1b157d6c0dc27f0f2ebc84f82410fd107c..75dee518f3f32f926e3472709371047e849e79c1 100644
+--- a/apps/web/src/threadRoutes.test.ts
++++ b/apps/web/src/threadRoutes.test.ts
+@@ -209,6 +209,53 @@
+         },
+       }),
+     ).toBe("ready");
++  });
++
++  it.each([
++    ["visible", null, "ready"],
++    ["pending", null, "loading"],
++    ["absent", null, "missing"],
++    ["visible", "deleted", "missing"],
++  ] as const)("opens only a visible archive search hit (%s, %s)", (archiveSearch, deletion, expected) => {
++    const projection = makeThreadProjectionFixture();
++    const at = DateTime.makeUnsafe("2026-01-02T00:00:00Z");
++    expect(
++      resolveThreadRouteRenderState({
++        bootstrapComplete: true,
++        serverThreadExists: false,
++        serverThreadDeleted: false,
++        draftThreadExists: false,
++        archiveSearch,
++        unlistedThreadDetail: {
++          ...EMPTY_ENVIRONMENT_THREAD_STATE,
++          status: "live",
++          data: Option.some({
++            ...projection,
++            thread: { ...projection.thread, archivedAt: at, deletedAt: deletion ? at : null },
++          }),
++        },
++      }),
++    ).toBe(expected);
++  });
++
++  it.each([
++    ["synchronizing", false, "loading"],
++    ["synchronizing", true, "missing"],
++    ["cached", false, "missing"],
++    ["live", true, "missing"],
++    ["live", false, "ready"],
++  ] as const)("checks archive detail %s with failure %s", (status, failed, expected) => {
++    const projection = makeThreadProjectionFixture();
++    const archivedAt = DateTime.makeUnsafe("2026-01-02T00:00:00Z");
++    expect(resolveThreadRouteRenderState({
++      bootstrapComplete: true, serverThreadExists: false, serverThreadDeleted: false,
++      draftThreadExists: false, archiveSearch: "visible",
++      unlistedThreadDetail: {
++        ...EMPTY_ENVIRONMENT_THREAD_STATE, status,
++        error: failed ? Option.some("failed") : Option.none(),
++        data: Option.some({ ...projection, thread: { ...projection.thread, archivedAt } }),
++      },
++    })).toBe(expected);
+   });
+ 
+   it.each(["missing", "deleted", "archived"] as const)(
+diff --git a/apps/web/src/threadRoutes.ts b/apps/web/src/threadRoutes.ts
+index 49192f75cf56de321e26e8a429cb974c403898bc..f4c6c069efa66eab8a361e0a5cd1b4c5cdfadd09 100644
+--- a/apps/web/src/threadRoutes.ts
++++ b/apps/web/src/threadRoutes.ts
+@@ -4,6 +4,12 @@
+ import type { EnvironmentId, ScopedThreadRef, ThreadId } from "@t3tools/contracts";
+ import * as Option from "effect/Option";
+ import type { DraftId } from "./composerDraftStore";
++
++declare module "@tanstack/react-router" {
++  interface HistoryState {
++    archivedSearchKey?: string;
++  }
++}
+ 
+ export type ThreadRouteTarget =
+   | {
+@@ -33,6 +39,7 @@
+   bootstrapComplete: boolean;
+   serverThreadExists: boolean;
+   serverThreadDeleted: boolean;
++  archiveSearch?: "visible" | "pending" | "absent";
+   unlistedThreadDetail: EnvironmentThreadState;
+   draftThreadExists: boolean;
+   /** The app has no enabled connection to the thread's environment, so its shell never goes live. */
+@@ -55,9 +62,13 @@
+   if (projection === null) {
+     return "loading";
+   }
+-  return projection.thread.deletedAt !== null || projection.thread.archivedAt !== null
+-    ? "missing"
+-    : "ready";
++  if (projection.thread.deletedAt !== null) return "missing";
++  if (projection.thread.archivedAt === null) return "ready";
++  if (Option.isSome(input.unlistedThreadDetail.error)) return "missing";
++  if (input.archiveSearch === "pending") return "loading";
++  if (input.archiveSearch !== "visible") return "missing";
++  if (input.unlistedThreadDetail.status === "synchronizing") return "loading";
++  return input.unlistedThreadDetail.status === "live" ? "ready" : "missing";
+ }
+ 
+ export function buildThreadRouteParams(ref: ScopedThreadRef): {
 diff --git a/apps/web/test/fakeEnvironment.ts b/apps/web/test/fakeEnvironment.ts
-index 724ce737d4c56679857466c1e849e4148c60c7a2..39bef1d4ea6714657898365051823be09477489c 100644
+index 724ce737d4c56679857466c1e849e4148c60c7a2..65c2d326cb9ae8e33282b7516de00442bbe6696d 100644
 --- a/apps/web/test/fakeEnvironment.ts
 +++ b/apps/web/test/fakeEnvironment.ts
-@@ -230,6 +230,7 @@ export interface FakeThread {
+@@ -125,6 +125,14 @@ const makeServerConfig = (
+     providers,
+     availableEditors: [],
+     settings: {},
++    observability: {
++      logsDirectoryPath: "/workspace/logs",
++      localTracingEnabled: false,
++      otlpTracesEnabled: false,
++      otlpMetricsEnabled: false,
++      otlpLogsEnabled: false,
++    },
++    threadFind: true,
+     threadSnapshotPagination: true,
+     threadResumeCompletionMarker: true,
+     shellResumeCompletionMarker: true,
+@@ -134,7 +142,7 @@ const makeServerConfig = (
+ let baseServerConfig = makeServerConfig([CODEX_PROVIDER]);
+ // A server only leaves threads out of the shell when it serves their families.
+ const serverConfig = (): ServerConfig =>
+-  threads.some((thread) => thread.olderSettled)
++  threads.some((thread) => thread.olderSettled || thread.archived)
+     ? { ...baseServerConfig, shellThreadFamilies: true }
+     : baseServerConfig;
+ 
+@@ -230,6 +238,7 @@ export interface FakeThread {
    readonly providerSubagentOf?: ThreadId;
    /** Makes this an older settled thread the shell leaves out; only its family read returns it. */
    readonly olderSettled?: true;
@@ -395,7 +711,7 @@ index 724ce737d4c56679857466c1e849e4148c60c7a2..39bef1d4ea6714657898365051823be0
    readonly id: ThreadId;
    readonly title: string;
    /** Defaults to GPT-5.4 on Codex. */
-@@ -350,7 +351,7 @@ function shellOf(thread: FakeThread): OrchestrationV2ThreadShell {
+@@ -350,7 +359,7 @@ function shellOf(thread: FakeThread): OrchestrationV2ThreadShell {
      visibleItemCount: thread.items.length,
      createdAt: AT,
      updatedAt: AT,
@@ -404,7 +720,7 @@ index 724ce737d4c56679857466c1e849e4148c60c7a2..39bef1d4ea6714657898365051823be0
      settledOverride: thread.olderSettled ? "settled" : null,
      settledAt: thread.olderSettled ? AT : null,
      lastVisitedAt: AT,
-@@ -387,7 +388,7 @@ function projectionOf(thread: FakeThread): OrchestrationV2ThreadProjection {
+@@ -387,7 +396,7 @@ function projectionOf(thread: FakeThread): OrchestrationV2ThreadProjection {
        creationSource: shell.creationSource,
        createdAt: AT,
        updatedAt: AT,
@@ -413,7 +729,7 @@ index 724ce737d4c56679857466c1e849e4148c60c7a2..39bef1d4ea6714657898365051823be0
        settledOverride: shell.settledOverride,
        settledAt: shell.settledAt,
        lastVisitedAt: AT,
-@@ -489,6 +490,13 @@ const handlers: Record<string, (input: never) => unknown> = {
+@@ -489,6 +498,13 @@ const handlers: Record<string, (input: never) => unknown> = {
          if (terminalMetadataSubscriber === queue) terminalMetadataSubscriber = null;
        };
      }),
@@ -427,7 +743,7 @@ index 724ce737d4c56679857466c1e849e4148c60c7a2..39bef1d4ea6714657898365051823be0
    [ORCHESTRATION_V2_WS_METHODS.subscribeShell]: () =>
      subscribe<OrchestrationV2ShellStreamItem>(
        [
-@@ -498,7 +506,9 @@ const handlers: Record<string, (input: never) => unknown> = {
+@@ -498,7 +514,9 @@ const handlers: Record<string, (input: never) => unknown> = {
              schemaVersion: 1,
              snapshotSequence: sequence,
              projects,
@@ -438,6 +754,17 @@ index 724ce737d4c56679857466c1e849e4148c60c7a2..39bef1d4ea6714657898365051823be0
              archivedThreads: [],
            },
          },
+@@ -535,7 +553,9 @@ const handlers: Record<string, (input: never) => unknown> = {
+     return Effect.succeed({
+       snapshotSequence: sequence,
+       threads: requested
+-        ? threads.filter((thread) => rootOf(thread) === rootOf(requested)).map(shellOf)
++        ? threads
++            .filter((thread) => !thread.archived && rootOf(thread) === rootOf(requested))
++            .map(shellOf)
+         : [],
+     });
+   },
 diff --git a/packages/client-runtime/src/state/archivedThreads.test.ts b/packages/client-runtime/src/state/archivedThreads.test.ts
 index acb7b8c5728e424383b406094af2ecd1bbce210c..8848eea3efaf041222a45b4b0fa775583c901d66 100644
 --- a/packages/client-runtime/src/state/archivedThreads.test.ts
